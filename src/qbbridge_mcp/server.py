@@ -63,6 +63,25 @@ def _check_expected_file(expected_company_file):
 # --- read tools --------------------------------------------------------
 
 @mcp.tool()
+def qb_open_company_file(path: str) -> dict:
+    """Open a QuickBooks company file by its full path (.qbw) and direct all
+    later calls at it. Fails if QuickBooks cannot open the file (for example,
+    another file is open in the QuickBooks window, or QuickBooks is still
+    syncing or holding the file). On failure the previously selected file is
+    kept. Use qb_company_info afterwards to confirm the file that is open."""
+    return {"company_file": _session.open_company_file(path)}
+
+
+@mcp.tool()
+def qb_close_company_file() -> dict:
+    """Stop directing calls at a specific company file. Later calls use
+    whatever file QuickBooks has open. This does not close the file inside
+    QuickBooks."""
+    _session.close_company_file()
+    return {"company_file": ""}
+
+
+@mcp.tool()
 def qb_company_info() -> dict:
     """Returns the company file path QuickBooks Desktop currently has open.
     Call this first, and before any write, to confirm you're pointed at the
