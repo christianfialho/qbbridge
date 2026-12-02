@@ -500,11 +500,18 @@ def qb_add_vendor(name: str, expected_company_file: Optional[str] = None) -> dic
 # --- safety / meta tools ---------------------------------------------------
 
 @mcp.tool()
-def qb_revert_run(run_log_path: str, dry_run: bool = False) -> dict:
+def qb_revert_run(run_log_path: str, dry_run: bool = False,
+                  expected_company_file: Optional[str] = None) -> dict:
     """
     Reverts every operation in a run log, in reverse order. Set dry_run=true
     first to preview what would happen without changing anything.
+
+    Pass expected_company_file (from a prior qb_company_info call) to refuse
+    the revert unless that exact file is open. A revert replays writes into
+    whatever file QuickBooks has open, so this is the check that stops an
+    undo from landing in the wrong client's file.
     """
+    _check_expected_file(expected_company_file)
     results = revert_run(run_log_path, _session.send, dry_run=dry_run)
     return {
         "reverted": sum(1 for _, s, _ in results if s.startswith("reverted") or s == "would_revert"),
