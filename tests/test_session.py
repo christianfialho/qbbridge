@@ -28,7 +28,10 @@ class FakeQB:
         self.state["begin_calls"].append(path)
         if path in self.state["refuse"]:
             raise RuntimeError("fake COM: cannot open " + path)
-        self.state["current"] = path or self.state["default_open"]
+        # `report_as` lets a test make QuickBooks report a different file than
+        # the one requested, as happens when another file is already open.
+        reported = self.state["report_as"].get(path, path)
+        self.state["current"] = reported or self.state["default_open"]
         return "ticket"
 
     def GetCurrentCompanyFileName(self, _ticket):
@@ -46,6 +49,7 @@ def fake_qb(monkeypatch):
     state = {
         "begin_calls": [],
         "refuse": set(),
+        "report_as": {},
         "current": "",
         "default_open": r"C:\Books\Default.qbw",
     }
@@ -90,3 +94,27 @@ def test_failed_open_leaves_previous_path_in_place(fake_qb):
         session.open_company_file(failing)
 
     assert session.company_file == previous
+
+
+def test_mismatch_after_open_keeps_previous_path(fake_qb):
+    session = QuickBooksSession()
+    previous = r"C:\Books\Client A.qbw"
+    session.open_company_file(previous)
+
+    requested = r"C:\Books\Client B.qbw"
+    fake_qb["report_as"][requested] = r"C:\Books\Client C.qbw"
+    with pytest.raises(ValueError, match="Client C"):
+        session.open_company_file(requested)
+
+    assert session.company_file == previous
+
+
+def test_mismatch_on_first_open_leaves_path_empty(fake_qb):
+    session = QuickBooksSession()
+
+    requested = r"C:\Books\Client B.qbw"
+    fake_qb["report_as"][requested] = r"C:\Books\Client C.qbw"
+    with pytest.raises(ValueError):
+        session.open_company_file(requested)
+
+    assert session.company_file == ""
