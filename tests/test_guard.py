@@ -136,3 +136,37 @@ def test_guard_list_matches_registered_tools():
     }
 
     assert registered == set(GUARDED) | set(NOT_GUARDED)
+
+
+class OpenFileSession(StubSession):
+    """A session with a file open; QuickBooks calls are still forbidden."""
+
+    def current_company_file(self):
+        return self.company_file
+
+
+def test_revert_requires_expected_company_file(monkeypatch):
+    monkeypatch.setattr(server, "_session", OpenFileSession(r"C:\Books\Client A.qbw"))
+    monkeypatch.setattr(server, "revert_run", lambda *a, **k: pytest.fail("revert ran"))
+
+    with pytest.raises(ValueError, match="expected_company_file is required"):
+        server.qb_revert_run("log.jsonl", "")
+
+
+def test_revert_refuses_when_a_different_file_is_open(monkeypatch):
+    monkeypatch.setattr(server, "_session", OpenFileSession(r"C:\Books\Client B.qbw"))
+    monkeypatch.setattr(server, "revert_run", lambda *a, **k: pytest.fail("revert ran"))
+
+    with pytest.raises(ValueError, match="Client A"):
+        server.qb_revert_run("log.jsonl", r"C:\Books\Client A.qbw")
+
+
+def test_revert_runs_when_expected_file_matches(monkeypatch):
+    monkeypatch.setattr(server, "_session", OpenFileSession(r"C:\Books\Client A.qbw"))
+    seen = []
+    monkeypatch.setattr(server, "revert_run", lambda path, send, dry_run=False: seen.append((path, dry_run)) or [])
+
+    result = server.qb_revert_run("log.jsonl", r"C:\Books\Client A.qbw", dry_run=True)
+
+    assert result == {"reverted": 0, "failed": 0, "details": []}
+    assert seen == [("log.jsonl", True)]
