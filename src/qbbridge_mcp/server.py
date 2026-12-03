@@ -62,9 +62,9 @@ def _check_expected_file(expected_company_file):
     """If the caller specified which company file it expects to be open,
     verify that before doing anything -- this is the single check that
     would have prevented every "wrong client's file" mistake this project
-    made by hand before this safeguard existed."""
+    made by hand before this safeguard existed. Required for every write tool."""
     if not expected_company_file:
-        return
+        raise ValueError("expected_company_file is required")
     actual = _session.current_company_file()
     if os.path.normcase(os.path.abspath(actual)) != os.path.normcase(os.path.abspath(expected_company_file)):
         raise ValueError(
@@ -254,7 +254,8 @@ def qb_add_transaction(
     payee: Optional[str] = None,
     refnum: Optional[str] = None,
     header_memo: Optional[str] = None,
-    expected_company_file: Optional[str] = None,
+    *,
+    expected_company_file: str,
 ) -> dict:
     """
     Adds a transaction (Check, Deposit, CreditCardCharge, or
@@ -262,8 +263,8 @@ def qb_add_transaction(
     str|None}, ...]. Automatically logs an undo entry -- every add can be
     reverted with qb_revert_run using the returned run_id.
 
-    Pass expected_company_file (from a prior qb_company_info call) to have
-    this refuse to run if a different file is open than you expect.
+    expected_company_file is required: pass the path from a prior
+    qb_company_info call. The call is refused if a different file is open.
     """
     _require_company_file()
     _check_expected_file(expected_company_file)
@@ -333,7 +334,7 @@ def qb_split_journal_entry_line(
     txn_id: str,
     target_line_id: str,
     splits: list[dict],
-    expected_company_file: Optional[str] = None,
+    expected_company_file: str,
 ) -> dict:
     """
     Replaces one lump-sum JournalDebitLine/JournalCreditLine with several
@@ -429,7 +430,8 @@ def qb_modify_transaction_line(
     original_account: str = "",
     original_amount: float = 0.0,
     original_memo: Optional[str] = None,
-    expected_company_file: Optional[str] = None,
+    *,
+    expected_company_file: str,
 ) -> dict:
     """
     Modifies one expense/deposit line on an existing transaction. You must
@@ -472,7 +474,7 @@ def qb_delete_transaction(
     txn_type: str,
     txn_id: str,
     before_snapshot: dict,
-    expected_company_file: Optional[str] = None,
+    expected_company_file: str,
 ) -> dict:
     """
     Deletes a transaction. You must pass before_snapshot -- the full
@@ -499,7 +501,7 @@ def qb_delete_transaction(
 
 
 @mcp.tool()
-def qb_add_vendor(name: str, expected_company_file: Optional[str] = None) -> dict:
+def qb_add_vendor(name: str, expected_company_file: str) -> dict:
     """Creates a vendor if it doesn't already exist. Check qb_list_vendors
     first -- QuickBooks Desktop vendor names must be unique, and the same
     real-world vendor sometimes already exists under slightly different
