@@ -43,15 +43,17 @@ TXN_TYPE_SPECS = {
     "Check": {
         "account_tag": "AccountRef",
         "line_tag": "ExpenseLineAdd",
-        "header_order": ["account", "payee", "refnum", "txn_date"],
+        "header_order": ["account", "payee", "refnum", "txn_date", "header_memo"],
     },
     # TESTED (no-payee case only): TxnDate must come BEFORE the account
     # element for Deposit -- the reverse of Check's order. CAUTION: not
     # independently verified with a payee + refnum present together.
+    # header_memo is emitted last; the Memo position is untested against
+    # QuickBooks (a wrong position should fail loudly, not drop the memo).
     "Deposit": {
         "account_tag": "DepositToAccountRef",
         "line_tag": "DepositLineAdd",
-        "header_order": ["txn_date", "account", "payee", "refnum"],
+        "header_order": ["txn_date", "account", "payee", "refnum", "header_memo"],
     },
     # TESTED: AccountRef, PayeeEntityRef (optional), TxnDate, header Memo,
     # then line items.
