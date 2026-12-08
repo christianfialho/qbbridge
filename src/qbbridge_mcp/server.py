@@ -62,7 +62,13 @@ def _check_expected_file(expected_company_file):
     """If the caller specified which company file it expects to be open,
     verify that before doing anything -- this is the single check that
     would have prevented every "wrong client's file" mistake this project
-    made by hand before this safeguard existed. Required for every write tool."""
+    made by hand before this safeguard existed. Required for every write tool.
+
+    Additionally, if QBBRIDGE_WRITE_ALLOWLIST is set in the environment
+    (semicolon-separated .qbw paths), a write is refused unless the file
+    QuickBooks actually has open is on that list. This is how a dev/test
+    deployment confines all writes to test company files without trusting
+    the calling agent to self-report the right path."""
     if not expected_company_file:
         raise ValueError("expected_company_file is required")
     actual = _session.current_company_file()
@@ -71,6 +77,15 @@ def _check_expected_file(expected_company_file):
             "Refusing to proceed: expected company file \"" + expected_company_file +
             "\" but QuickBooks currently has \"" + actual + "\" open."
         )
+    allowlist = os.environ.get("QBBRIDGE_WRITE_ALLOWLIST", "")
+    if allowlist:
+        allowed = [os.path.normcase(os.path.abspath(p.strip())) for p in allowlist.split(";") if p.strip()]
+        if os.path.normcase(os.path.abspath(actual)) not in allowed:
+            raise ValueError(
+                "Refusing to write: \"" + actual +
+                "\" is not on the QBBRIDGE_WRITE_ALLOWLIST. Writes are confined to "
+                "approved test company files in this deployment."
+            )
 
 
 # --- read tools --------------------------------------------------------

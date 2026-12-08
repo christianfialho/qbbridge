@@ -85,11 +85,16 @@ add to your MCP config:
 
 ## Safety notes
 
-- Every write tool accepts an optional `expected_company_file` parameter.
+- Every write tool requires an `expected_company_file` parameter.
   Pass the path you expect QuickBooks to have open (from a prior
   `qb_company_info` call); the tool refuses to run if a different file is
   actually open. This is the single check that prevents posting to the
   wrong client's file.
+- Optionally, set `QBBRIDGE_WRITE_ALLOWLIST` in the environment to a
+  semicolon-separated list of .qbw paths. When set, every write is refused
+  unless the file QuickBooks actually has open is on that list -- a
+  deployment-level confinement (e.g. writes only to test company files)
+  that does not rely on the calling agent passing the right path.
 - `qb_delete_transaction` requires you to pass a full snapshot of the
   transaction (query it first) -- without it, a delete cannot be undone.
 - Undo logs are written to `./qbbridge_runs` by default, or
