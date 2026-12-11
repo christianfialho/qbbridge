@@ -97,6 +97,13 @@ add to your MCP config:
   that does not rely on the calling agent passing the right path.
 - `qb_delete_transaction` requires you to pass a full snapshot of the
   transaction (query it first) -- without it, a delete cannot be undone.
+- **One QuickBooks job at a time:** opening a company file takes a
+  cross-process lock (a lock file in the runs directory) and closing it
+  releases the lock, so only one job can work against QuickBooks Desktop at
+  a time. A lock left behind by a crashed process is detected (its holder
+  PID no longer exists) and reclaimed automatically; a live holder is
+  refused with its PID, start time, and open file. `QBBRIDGE_LOCK_DIR`
+  overrides the lock directory if needed.
 - Undo logs are written to `./qbbridge_runs` by default, or
   `$QBBRIDGE_RUNS_DIR` if set.
 

@@ -25,6 +25,7 @@ from .qbxml import (
     build_add_request, build_query_request, build_journal_entry_add_request,
     wrap_envelope, parse_txn_blocks, extract,
 )
+from . import lock as qblock
 from .undo import (
     RunLog, revert_run, reverse_for_add, reverse_for_vendor_add,
     reverse_for_vendor_deactivate, reverse_for_line_mod, reverse_for_journal_recreate,
@@ -52,6 +53,10 @@ def _require_company_file():
     clears it. With no path set, calls would go to whatever file QuickBooks
     happens to have open, so they are refused instead.
     """
+    # Enforce the one-job-at-a-time lock before touching QuickBooks: if a
+    # different live process holds the lock, this call must not proceed
+    # even though our session still has a company file path set.
+    qblock.assert_lock_held()
     if not _session.company_file:
         raise ValueError(
             "No company file open in this session. Call qb_open_company_file first."
@@ -97,7 +102,13 @@ def qb_open_company_file(path: str) -> dict:
     another file is open in the QuickBooks window, or QuickBooks is still
     syncing or holding the file). On failure the previously selected file is
     kept. Use qb_company_info afterwards to confirm the file that is open."""
-    return {"company_file": _session.open_company_file(path)}
+    qblock.acquire_lock(company_file=path)
+    try:
+        result = {"company_file": _session.open_company_file(path)}
+    except Exception:
+        qblock.release_lock()  # failed open: don't wedge the lock behind us
+        raise
+    return result
 
 
 @mcp.tool()
@@ -106,6 +117,7 @@ def qb_close_company_file() -> dict:
     whatever file QuickBooks has open. This does not close the file inside
     QuickBooks."""
     _session.close_company_file()
+    qblock.release_lock()
     return {"company_file": ""}
 
 
