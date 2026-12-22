@@ -12,6 +12,7 @@ QuickBooks fails these with a bare COM parse exception that gives no
 indication of which element is wrong.
 """
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -35,6 +36,8 @@ class QuickBooksError(Exception):
 # the line-item wrapper tag, and the confirmed-working element order for the
 # header section (everything before the line items).
 
+DEFAULT_LINE_ORDER = ["account", "amount", "memo"]
+
 TXN_TYPE_SPECS = {
     # TESTED: this exact order (AccountRef, PayeeEntityRef, RefNumber,
     # TxnDate, then line items) was verified end-to-end posting hundreds of
@@ -42,15 +45,21 @@ TXN_TYPE_SPECS = {
     "Check": {
         "account_tag": "AccountRef",
         "line_tag": "ExpenseLineAdd",
-        "header_order": ["account", "payee", "refnum", "txn_date"],
+        "header_order": ["account", "payee", "refnum", "txn_date", "header_memo"],
     },
     # TESTED (no-payee case only): TxnDate must come BEFORE the account
     # element for Deposit -- the reverse of Check's order. CAUTION: not
     # independently verified with a payee + refnum present together.
+    # header_memo is emitted last; the Memo position is untested against
+    # QuickBooks (a wrong position should fail loudly, not drop the memo).
     "Deposit": {
         "account_tag": "DepositToAccountRef",
         "line_tag": "DepositLineAdd",
-        "header_order": ["txn_date", "account", "payee", "refnum"],
+        "header_order": ["txn_date", "account", "payee", "refnum", "header_memo"],
+        # Intuit's qbXML 16.0 schema (as quoted at quickbooksdesktopapi.com/
+        # qbxml/deposit-add) lists DepositLineAdd as ... AccountRef, Memo,
+        # ..., Amount. Memo before Amount. Not yet confirmed against QuickBooks.
+        "line_order": ["account", "memo", "amount"],
     },
     # TESTED: AccountRef, PayeeEntityRef (optional), TxnDate, header Memo,
     # then line items.
@@ -98,14 +107,47 @@ class QuickBooksSession:
 
     def __init__(self, app_name="quickbooks-mcp"):
         self.app_name = app_name
+        # Company file passed to BeginSession. "" means "whatever file
+        # QuickBooks already has open", which is the behavior before
+        # open_company_file() existed.
+        self.company_file = ""
 
     def _open(self):
         import win32com.client
 
         qb = win32com.client.Dispatch("QBXMLRP2.RequestProcessor")
         qb.OpenConnection("", self.app_name)
-        ticket = qb.BeginSession("", 0)
+        ticket = qb.BeginSession(self.company_file, 0)
         return qb, ticket
+
+    def open_company_file(self, path):
+        """
+        Make `path` the company file for all subsequent sessions. QuickBooks
+        has to actually open it, and the name it reports back has to match,
+        before it is recorded. If either check fails, the previously set
+        company file is left in place.
+        """
+        if not path:
+            raise ValueError("company file path is required")
+        previous = self.company_file
+        self.company_file = path
+        try:
+            actual = self.current_company_file()
+        except Exception:
+            self.company_file = previous
+            raise
+        if os.path.normcase(os.path.abspath(actual)) != os.path.normcase(os.path.abspath(path)):
+            self.company_file = previous
+            raise ValueError(
+                "QuickBooks reports \"" + actual + "\" open after requesting \"" + path + "\""
+            )
+        self.company_file = actual
+        return actual
+
+    def close_company_file(self):
+        """Stop directing sessions at a specific file. Does not close the file
+        inside QuickBooks; later calls use whatever QuickBooks has open."""
+        self.company_file = ""
 
     def send(self, qbxml):
         """Send a raw QBXML request string, return the raw response string.
@@ -175,13 +217,13 @@ def build_add_request(txn_type, request_id, account, txn_date, lines,
 
     lines_xml = ""
     for line in lines:
-        lines_xml += (
-            "<" + spec["line_tag"] + ">"
-            "<AccountRef><FullName>" + _esc(line.account) + "</FullName></AccountRef>"
-            "<Amount>" + ("%.2f" % line.amount) + "</Amount>"
-            + _xml_element("Memo", line.memo) +
-            "</" + spec["line_tag"] + ">"
-        )
+        line_parts = {
+            "account": "<AccountRef><FullName>" + _esc(line.account) + "</FullName></AccountRef>",
+            "amount": "<Amount>" + ("%.2f" % line.amount) + "</Amount>",
+            "memo": _xml_element("Memo", line.memo),
+        }
+        line_body = "".join(line_parts[k] for k in spec.get("line_order", DEFAULT_LINE_ORDER))
+        lines_xml += "<" + spec["line_tag"] + ">" + line_body + "</" + spec["line_tag"] + ">"
 
     return (
         '<' + tag + 'Rq requestID="' + str(request_id) + '">'
