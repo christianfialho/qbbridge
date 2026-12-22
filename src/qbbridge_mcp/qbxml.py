@@ -47,6 +47,11 @@ TXN_TYPE_SPECS = {
         "line_tag": "ExpenseLineAdd",
         "header_order": ["account", "payee", "refnum", "txn_date", "header_memo"],
     },
+    # NOTE: DepositAdd has NO header-level PayeeEntityRef or RefNumber
+    # (confirmed by testing: passing either fails with a bare 0x80040400
+    # COM parse error). build_add_request() rejects header payee/refnum for
+    # Deposit so callers get a real error message instead of that.
+    #
     # TESTED (no-payee case only): TxnDate must come BEFORE the account
     # element for Deposit -- the reverse of Check's order. CAUTION: not
     # independently verified with a payee + refnum present together.
@@ -206,6 +211,19 @@ def build_add_request(txn_type, request_id, account, txn_date, lines,
     spec = TXN_TYPE_SPECS[txn_type]
     tag = txn_type + "Add"
 
+    # DepositAdd has no header-level PayeeEntityRef/RefNumber (passing
+    # either fails with a bare 0x80040400 COM parse error) -- payee and
+    # check-number info can only live on the deposit lines, so reject these
+    # args here rather than letting QuickBooks produce an opaque failure.
+    if txn_type == "Deposit" and (payee or refnum):
+        raise ValueError(
+            "DepositAdd does not accept a header-level payee or refnum "
+            "(QuickBooks fails the request with error 0x80040400). "
+            "Deposit lines carry no EntityRef/CheckNumber in this builder "
+            "either -- omit payee/refnum for deposits, or record the payer "
+            "in the line memo."
+        )
+
     header_parts = {
         "account": "<" + spec["account_tag"] + "><FullName>" + _esc(account) + "</FullName></" + spec["account_tag"] + ">",
         "payee": "<PayeeEntityRef><FullName>" + _esc(payee) + "</FullName></PayeeEntityRef>" if payee else "",
@@ -271,6 +289,18 @@ def build_journal_entry_add_request(request_id, txn_date, lines, refnum=None,
         + header + lines_xml +
         "</JournalEntryAdd></JournalEntryAddRq>"
     )
+
+
+def mod_memo_element(memo):
+    """
+    Memo element for a *Mod request line. None (omitted) leaves the
+    existing memo untouched; "" emits an empty <Memo/> which clears it.
+    Note the distinction matters: a plain falsy check would make
+    new_memo="" a silent no-op, so a caller could never clear a memo.
+    """
+    if memo is None:
+        return ""
+    return "<Memo>" + _esc(memo) + "</Memo>"
 
 
 def wrap_envelope(fragments, on_error="continueOnError"):
