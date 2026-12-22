@@ -232,7 +232,7 @@ def qb_query_transactions(
             kind = "debit" if "Debit" in tag else ("credit" if "Credit" in tag else None)
             lines.append({
                 "line_id": extract(r"<TxnLineID>([^<]+)</TxnLineID>", body),
-                "account": extract(r"<AccountRef>\s*<FullName>([^<]+)</FullName>", body),
+                "account": extract(r"<AccountRef>\s*(?:<ListID>[^<]*</ListID>\s*)?<FullName>([^<]+)</FullName>", body),
                 "amount": extract(r"<Amount>([^<]+)</Amount>", body),
                 "memo": extract(r"<Memo>([^<]*)</Memo>", body),
                 "kind": kind,

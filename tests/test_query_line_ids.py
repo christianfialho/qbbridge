@@ -16,7 +16,7 @@ CHECK_RESPONSE = """
 <CheckRet>
   <TxnID>9A-1</TxnID><EditSequence>111</EditSequence><TxnDate>2026-12-21</TxnDate>
   <Amount>3.33</Amount>
-  <ExpenseLineRet><TxnLineID>7</TxnLineID><AccountRef><FullName>Bond Expense</FullName></AccountRef><Amount>3.33</Amount><Memo>l1</Memo></ExpenseLineRet>
+  <ExpenseLineRet><TxnLineID>7</TxnLineID><AccountRef><ListID>8000-1</ListID><FullName>Bond Expense</FullName></AccountRef><Amount>3.33</Amount><Memo>l1</Memo></ExpenseLineRet>
   <ExpenseLineRet><TxnLineID>8</TxnLineID><AccountRef><FullName>Bond Expense</FullName></AccountRef><Amount>0.00</Amount></ExpenseLineRet>
 </CheckRet>
 </CheckRs>"""
