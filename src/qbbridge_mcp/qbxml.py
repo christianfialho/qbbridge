@@ -36,6 +36,8 @@ class QuickBooksError(Exception):
 # the line-item wrapper tag, and the confirmed-working element order for the
 # header section (everything before the line items).
 
+DEFAULT_LINE_ORDER = ["account", "amount", "memo"]
+
 TXN_TYPE_SPECS = {
     # TESTED: this exact order (AccountRef, PayeeEntityRef, RefNumber,
     # TxnDate, then line items) was verified end-to-end posting hundreds of
@@ -43,15 +45,21 @@ TXN_TYPE_SPECS = {
     "Check": {
         "account_tag": "AccountRef",
         "line_tag": "ExpenseLineAdd",
-        "header_order": ["account", "payee", "refnum", "txn_date"],
+        "header_order": ["account", "payee", "refnum", "txn_date", "header_memo"],
     },
     # TESTED (no-payee case only): TxnDate must come BEFORE the account
     # element for Deposit -- the reverse of Check's order. CAUTION: not
     # independently verified with a payee + refnum present together.
+    # header_memo is emitted last; the Memo position is untested against
+    # QuickBooks (a wrong position should fail loudly, not drop the memo).
     "Deposit": {
         "account_tag": "DepositToAccountRef",
         "line_tag": "DepositLineAdd",
-        "header_order": ["txn_date", "account", "payee", "refnum"],
+        "header_order": ["txn_date", "account", "payee", "refnum", "header_memo"],
+        # Intuit's qbXML 16.0 schema (as quoted at quickbooksdesktopapi.com/
+        # qbxml/deposit-add) lists DepositLineAdd as ... AccountRef, Memo,
+        # ..., Amount. Memo before Amount. Not yet confirmed against QuickBooks.
+        "line_order": ["account", "memo", "amount"],
     },
     # TESTED: AccountRef, PayeeEntityRef (optional), TxnDate, header Memo,
     # then line items.
@@ -209,13 +217,13 @@ def build_add_request(txn_type, request_id, account, txn_date, lines,
 
     lines_xml = ""
     for line in lines:
-        lines_xml += (
-            "<" + spec["line_tag"] + ">"
-            "<AccountRef><FullName>" + _esc(line.account) + "</FullName></AccountRef>"
-            "<Amount>" + ("%.2f" % line.amount) + "</Amount>"
-            + _xml_element("Memo", line.memo) +
-            "</" + spec["line_tag"] + ">"
-        )
+        line_parts = {
+            "account": "<AccountRef><FullName>" + _esc(line.account) + "</FullName></AccountRef>",
+            "amount": "<Amount>" + ("%.2f" % line.amount) + "</Amount>",
+            "memo": _xml_element("Memo", line.memo),
+        }
+        line_body = "".join(line_parts[k] for k in spec.get("line_order", DEFAULT_LINE_ORDER))
+        lines_xml += "<" + spec["line_tag"] + ">" + line_body + "</" + spec["line_tag"] + ">"
 
     return (
         '<' + tag + 'Rq requestID="' + str(request_id) + '">'
