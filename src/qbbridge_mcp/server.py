@@ -23,7 +23,7 @@ from mcp.server.fastmcp import FastMCP
 from .qbxml import (
     QuickBooksSession, QuickBooksError, TxnLine,
     build_add_request, build_query_request, build_journal_entry_add_request,
-    wrap_envelope, parse_txn_blocks, extract,
+    mod_memo_element, wrap_envelope, parse_txn_blocks, extract,
 )
 from . import lock as qblock
 from .undo import (
@@ -482,12 +482,13 @@ def qb_modify_transaction_line(
     Modifies one expense/deposit line on an existing transaction. You must
     pass the ORIGINAL account/amount/memo (query the transaction first if
     you don't already have them) so the undo log can restore them exactly.
+    Omit new_memo to leave the memo unchanged; pass new_memo="" to CLEAR it.
     """
     _require_company_file()
     _check_expected_file(expected_company_file)
     line_mod_tag = {"Check": "ExpenseLineMod", "Deposit": "DepositLineMod",
                      "CreditCardCharge": "ExpenseLineMod", "CreditCardCredit": "ExpenseLineMod"}[txn_type]
-    memo_xml = "<Memo>" + new_memo.replace("&", "&amp;") + "</Memo>" if new_memo else ""
+    memo_xml = mod_memo_element(new_memo)
     qbxml = wrap_envelope(
         ['<' + txn_type + 'ModRq requestID="1"><' + txn_type + 'Mod>'
          '<TxnID>' + txn_id + '</TxnID><EditSequence>' + edit_sequence + '</EditSequence>'
