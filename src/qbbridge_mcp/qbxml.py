@@ -12,6 +12,7 @@ QuickBooks fails these with a bare COM parse exception that gives no
 indication of which element is wrong.
 """
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -98,14 +99,47 @@ class QuickBooksSession:
 
     def __init__(self, app_name="quickbooks-mcp"):
         self.app_name = app_name
+        # Company file passed to BeginSession. "" means "whatever file
+        # QuickBooks already has open", which is the behavior before
+        # open_company_file() existed.
+        self.company_file = ""
 
     def _open(self):
         import win32com.client
 
         qb = win32com.client.Dispatch("QBXMLRP2.RequestProcessor")
         qb.OpenConnection("", self.app_name)
-        ticket = qb.BeginSession("", 0)
+        ticket = qb.BeginSession(self.company_file, 0)
         return qb, ticket
+
+    def open_company_file(self, path):
+        """
+        Make `path` the company file for all subsequent sessions. QuickBooks
+        has to actually open it, and the name it reports back has to match,
+        before it is recorded. If either check fails, the previously set
+        company file is left in place.
+        """
+        if not path:
+            raise ValueError("company file path is required")
+        previous = self.company_file
+        self.company_file = path
+        try:
+            actual = self.current_company_file()
+        except Exception:
+            self.company_file = previous
+            raise
+        if os.path.normcase(os.path.abspath(actual)) != os.path.normcase(os.path.abspath(path)):
+            self.company_file = previous
+            raise ValueError(
+                "QuickBooks reports \"" + actual + "\" open after requesting \"" + path + "\""
+            )
+        self.company_file = actual
+        return actual
+
+    def close_company_file(self):
+        """Stop directing sessions at a specific file. Does not close the file
+        inside QuickBooks; later calls use whatever QuickBooks has open."""
+        self.company_file = ""
 
     def send(self, qbxml):
         """Send a raw QBXML request string, return the raw response string.

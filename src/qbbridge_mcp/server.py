@@ -25,6 +25,7 @@ from .qbxml import (
     build_add_request, build_query_request, build_journal_entry_add_request,
     wrap_envelope, parse_txn_blocks, extract,
 )
+from . import lock as qblock
 from .undo import (
     RunLog, revert_run, reverse_for_add, reverse_for_vendor_add,
     reverse_for_vendor_deactivate, reverse_for_line_mod, reverse_for_journal_recreate,
@@ -45,28 +46,87 @@ def _new_run_log():
     return RunLog(str(path), run_id), run_id, str(path)
 
 
+def _require_company_file():
+    """Refuse QuickBooks calls until this server session has a company file.
+
+    qb_open_company_file sets the path for the session; qb_close_company_file
+    clears it. With no path set, calls would go to whatever file QuickBooks
+    happens to have open, so they are refused instead.
+    """
+    # Enforce the one-job-at-a-time lock before touching QuickBooks: if a
+    # different live process holds the lock, this call must not proceed
+    # even though our session still has a company file path set.
+    qblock.assert_lock_held()
+    if not _session.company_file:
+        raise ValueError(
+            "No company file open in this session. Call qb_open_company_file first."
+        )
+
+
 def _check_expected_file(expected_company_file):
     """If the caller specified which company file it expects to be open,
     verify that before doing anything -- this is the single check that
     would have prevented every "wrong client's file" mistake this project
-    made by hand before this safeguard existed."""
+    made by hand before this safeguard existed. Required for every write tool.
+
+    Additionally, if QBBRIDGE_WRITE_ALLOWLIST is set in the environment
+    (semicolon-separated .qbw paths), a write is refused unless the file
+    QuickBooks actually has open is on that list. This is how a dev/test
+    deployment confines all writes to test company files without trusting
+    the calling agent to self-report the right path."""
     if not expected_company_file:
-        return
+        raise ValueError("expected_company_file is required")
     actual = _session.current_company_file()
     if os.path.normcase(os.path.abspath(actual)) != os.path.normcase(os.path.abspath(expected_company_file)):
         raise ValueError(
             "Refusing to proceed: expected company file \"" + expected_company_file +
             "\" but QuickBooks currently has \"" + actual + "\" open."
         )
+    allowlist = os.environ.get("QBBRIDGE_WRITE_ALLOWLIST", "")
+    if allowlist:
+        allowed = [os.path.normcase(os.path.abspath(p.strip())) for p in allowlist.split(";") if p.strip()]
+        if os.path.normcase(os.path.abspath(actual)) not in allowed:
+            raise ValueError(
+                "Refusing to write: \"" + actual +
+                "\" is not on the QBBRIDGE_WRITE_ALLOWLIST. Writes are confined to "
+                "approved test company files in this deployment."
+            )
 
 
 # --- read tools --------------------------------------------------------
+
+@mcp.tool()
+def qb_open_company_file(path: str) -> dict:
+    """Open a QuickBooks company file by its full path (.qbw) and direct all
+    later calls at it. Fails if QuickBooks cannot open the file (for example,
+    another file is open in the QuickBooks window, or QuickBooks is still
+    syncing or holding the file). On failure the previously selected file is
+    kept. Use qb_company_info afterwards to confirm the file that is open."""
+    qblock.acquire_lock(company_file=path)
+    try:
+        result = {"company_file": _session.open_company_file(path)}
+    except Exception:
+        qblock.release_lock()  # failed open: don't wedge the lock behind us
+        raise
+    return result
+
+
+@mcp.tool()
+def qb_close_company_file() -> dict:
+    """Stop directing calls at a specific company file. Later calls use
+    whatever file QuickBooks has open. This does not close the file inside
+    QuickBooks."""
+    _session.close_company_file()
+    qblock.release_lock()
+    return {"company_file": ""}
+
 
 @mcp.tool()
 def qb_company_info() -> dict:
     """Returns the company file path QuickBooks Desktop currently has open.
     Call this first, and before any write, to confirm you're pointed at the
     right client's file."""
+    _require_company_file()
     return {"company_file": _session.current_company_file()}
 
 
@@ -86,6 +146,7 @@ def qb_list_accounts() -> list[dict]:
     postings and moving activity into a new subaccount is exactly what a
     category split does.
     """
+    _require_company_file()
     resp = _session.send(wrap_envelope(['<AccountQueryRq requestID="1" />'], on_error="stopOnError"))
     out = []
     for block in parse_txn_blocks(resp, "AccountRet"):
@@ -103,6 +164,7 @@ def qb_list_accounts() -> list[dict]:
 def qb_list_vendors(active_only: bool = True) -> list[dict]:
     """Lists vendors (name, ListID). Use this to confirm a payee exists
     exactly before posting a transaction against it."""
+    _require_company_file()
     filt = "<ActiveStatus>ActiveOnly</ActiveStatus>" if active_only else ""
     resp = _session.send(wrap_envelope(['<VendorQueryRq requestID="1">' + filt + '</VendorQueryRq>'], on_error="stopOnError"))
     out = []
@@ -124,6 +186,7 @@ def qb_vendor_history(vendor_name: str, txn_types: Optional[list[str]] = None) -
     whatever this vendor has actually been booked to before, not a
     plausible-sounding guess.
     """
+    _require_company_file()
     types = txn_types or ["Check", "CreditCardCharge", "CreditCardCredit"]
     counts = {}
     for i, t in enumerate(types, start=1):
@@ -151,6 +214,7 @@ def qb_query_transactions(
     YYYY-MM-DD. Returns normalized records: date, amount, payee, account
     (first line), memo, txn_id, edit_sequence.
     """
+    _require_company_file()
     q = build_query_request(txn_type, 1, date_from=date_from, date_to=date_to, account=account, entity=entity)
     resp = _session.send(wrap_envelope([q]))
     ret_tag = txn_type + "Ret"
@@ -184,6 +248,7 @@ def qb_check_duplicate(
     especially for payments/transfers, where the same real-world event can
     get recorded from either side of a linked account.
     """
+    _require_company_file()
     from datetime import timedelta
 
     types = txn_types or ["Check", "Deposit", "CreditCardCharge", "CreditCardCredit", "Transfer"]
@@ -216,7 +281,8 @@ def qb_add_transaction(
     payee: Optional[str] = None,
     refnum: Optional[str] = None,
     header_memo: Optional[str] = None,
-    expected_company_file: Optional[str] = None,
+    *,
+    expected_company_file: str,
 ) -> dict:
     """
     Adds a transaction (Check, Deposit, CreditCardCharge, or
@@ -224,9 +290,10 @@ def qb_add_transaction(
     str|None}, ...]. Automatically logs an undo entry -- every add can be
     reverted with qb_revert_run using the returned run_id.
 
-    Pass expected_company_file (from a prior qb_company_info call) to have
-    this refuse to run if a different file is open than you expect.
+    expected_company_file is required: pass the path from a prior
+    qb_company_info call. The call is refused if a different file is open.
     """
+    _require_company_file()
     _check_expected_file(expected_company_file)
     txn_lines = [TxnLine(account=l["account"], amount=l["amount"], memo=l.get("memo")) for l in lines]
     fragment = build_add_request(txn_type, 1, account, txn_date, txn_lines,
@@ -294,7 +361,7 @@ def qb_split_journal_entry_line(
     txn_id: str,
     target_line_id: str,
     splits: list[dict],
-    expected_company_file: Optional[str] = None,
+    expected_company_file: str,
 ) -> dict:
     """
     Replaces one lump-sum JournalDebitLine/JournalCreditLine with several
@@ -318,6 +385,7 @@ def qb_split_journal_entry_line(
     (as a new TxnID -- QuickBooks does not allow restoring a deleted
     transaction's original TxnID).
     """
+    _require_company_file()
     _check_expected_file(expected_company_file)
     if len(splits) < 2:
         raise ValueError("splits must have at least 2 entries -- otherwise there's nothing to split")
@@ -389,13 +457,15 @@ def qb_modify_transaction_line(
     original_account: str = "",
     original_amount: float = 0.0,
     original_memo: Optional[str] = None,
-    expected_company_file: Optional[str] = None,
+    *,
+    expected_company_file: str,
 ) -> dict:
     """
     Modifies one expense/deposit line on an existing transaction. You must
     pass the ORIGINAL account/amount/memo (query the transaction first if
     you don't already have them) so the undo log can restore them exactly.
     """
+    _require_company_file()
     _check_expected_file(expected_company_file)
     line_mod_tag = {"Check": "ExpenseLineMod", "Deposit": "DepositLineMod",
                      "CreditCardCharge": "ExpenseLineMod", "CreditCardCredit": "ExpenseLineMod"}[txn_type]
@@ -431,7 +501,7 @@ def qb_delete_transaction(
     txn_type: str,
     txn_id: str,
     before_snapshot: dict,
-    expected_company_file: Optional[str] = None,
+    expected_company_file: str,
 ) -> dict:
     """
     Deletes a transaction. You must pass before_snapshot -- the full
@@ -440,6 +510,7 @@ def qb_delete_transaction(
     it if this needs to be reverted. Deleting without an accurate snapshot
     means it cannot be undone.
     """
+    _require_company_file()
     _check_expected_file(expected_company_file)
     run_log, run_id, log_path = _new_run_log()
     try:
@@ -457,11 +528,12 @@ def qb_delete_transaction(
 
 
 @mcp.tool()
-def qb_add_vendor(name: str, expected_company_file: Optional[str] = None) -> dict:
+def qb_add_vendor(name: str, expected_company_file: str) -> dict:
     """Creates a vendor if it doesn't already exist. Check qb_list_vendors
     first -- QuickBooks Desktop vendor names must be unique, and the same
     real-world vendor sometimes already exists under slightly different
     spelling/casing."""
+    _require_company_file()
     _check_expected_file(expected_company_file)
     qbxml = wrap_envelope(
         ['<VendorAddRq requestID="1"><VendorAdd><Name>' + name.replace("&", "&amp;") + '</Name></VendorAdd></VendorAddRq>'],
@@ -481,11 +553,20 @@ def qb_add_vendor(name: str, expected_company_file: Optional[str] = None) -> dic
 # --- safety / meta tools ---------------------------------------------------
 
 @mcp.tool()
-def qb_revert_run(run_log_path: str, dry_run: bool = False) -> dict:
+def qb_revert_run(run_log_path: str, expected_company_file: str, dry_run: bool = False) -> dict:
     """
     Reverts every operation in a run log, in reverse order. Set dry_run=true
     first to preview what would happen without changing anything.
+
+    expected_company_file is required: pass the path from a prior
+    qb_company_info call. The revert is refused unless that exact file is
+    open, because a revert replays writes into whatever file QuickBooks has
+    open, so this is what stops an undo from landing in the wrong client's file.
     """
+    _require_company_file()
+    if not expected_company_file:
+        raise ValueError("expected_company_file is required for qb_revert_run")
+    _check_expected_file(expected_company_file)
     results = revert_run(run_log_path, _session.send, dry_run=dry_run)
     return {
         "reverted": sum(1 for _, s, _ in results if s.startswith("reverted") or s == "would_revert"),
