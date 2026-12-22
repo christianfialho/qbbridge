@@ -212,14 +212,31 @@ def qb_query_transactions(
     Queries transactions of one type (Check, Deposit, CreditCardCharge,
     CreditCardCredit, Transfer, JournalEntry). date_from/date_to as
     YYYY-MM-DD. Returns normalized records: date, amount, payee, account
-    (first line), memo, txn_id, edit_sequence.
+    (first line), memo, txn_id, edit_sequence, plus `lines` -- one entry
+    per ExpenseLineRet/DepositLineRet/Journal line, each with
+    line_id (the TxnLineID that qb_modify_transaction_line and
+    qb_split_journal_entry_line require), account, amount, memo, and
+    kind (debit/credit for JournalEntry lines, None otherwise).
     """
     _require_company_file()
     q = build_query_request(txn_type, 1, date_from=date_from, date_to=date_to, account=account, entity=entity)
     resp = _session.send(wrap_envelope([q]))
     ret_tag = txn_type + "Ret"
     out = []
+    line_re = re.compile(
+        r"<(ExpenseLineRet|DepositLineRet|JournalDebitLine|JournalCreditLine)>(.*?)</\1>", re.S)
     for block in parse_txn_blocks(resp, ret_tag):
+        lines = []
+        for m in line_re.finditer(block):
+            tag, body = m.group(1), m.group(2)
+            kind = "debit" if "Debit" in tag else ("credit" if "Credit" in tag else None)
+            lines.append({
+                "line_id": extract(r"<TxnLineID>([^<]+)</TxnLineID>", body),
+                "account": extract(r"<AccountRef>\s*<FullName>([^<]+)</FullName>", body),
+                "amount": extract(r"<Amount>([^<]+)</Amount>", body),
+                "memo": extract(r"<Memo>([^<]*)</Memo>", body),
+                "kind": kind,
+            })
         out.append({
             "txn_id": extract(r"<TxnID>([^<]+)</TxnID>", block),
             "edit_sequence": extract(r"<EditSequence>([^<]+)</EditSequence>", block),
@@ -228,6 +245,7 @@ def qb_query_transactions(
             "payee": extract(r"<PayeeEntityRef>\s*<ListID>[^<]*</ListID>\s*<FullName>([^<]+)</FullName>", block),
             "account": extract(r"<(?:ExpenseLineRet|DepositLineRet)>.*?<FullName>([^<]+)</FullName>", block),
             "memo": extract(r"<Memo>([^<]*)</Memo>", block),
+            "lines": lines,
         })
     return out
 
